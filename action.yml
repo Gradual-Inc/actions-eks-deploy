@@ -12,6 +12,10 @@ inputs:
     required: true
   eks-namespace:
     required: true
+  cluster-name:
+    description: EKS cluster name. Defaults to prod, the cluster this action has always targeted on main.
+    required: false
+    default: prod
 runs:
   using: "composite"
   steps:
@@ -52,9 +56,10 @@ runs:
         KUBECONFIG: ${{ runner.temp }}/kubeconfig-eks-deploy
         APP: ${{ inputs.eks-app-name }}
         NAMESPACE: ${{ inputs.eks-namespace }}
+        CLUSTER_NAME: ${{ inputs.cluster-name }}
       run: |
         set -euo pipefail
-        aws eks update-kubeconfig --name prod --region us-west-2 --kubeconfig "$KUBECONFIG"
+        aws eks update-kubeconfig --name "$CLUSTER_NAME" --region us-west-2 --kubeconfig "$KUBECONFIG"
         "$KUBECTL" set image "deployment/${APP}" "${APP}=${RELEASE_IMAGE}" -n "$NAMESPACE"
     - name: Verify Kubernetes deployment
       if: ${{ ! contains(inputs.eks-namespace, 'dev') }}
