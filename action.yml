@@ -26,22 +26,47 @@ runs:
     - name: Login to Amazon ECR
       id: login-ecr
       uses: aws-actions/amazon-ecr-login@v2
+    # kubectl runs on the runner from a pinned, checksum-verified release instead of
+    # ianbelcher/eks-kubectl-action@master, whose action pulls ghcr.io/ianbelcher/eks-kubectl-action:latest
+    # and downloads kubectl from the frozen storage.googleapis.com bucket (v1.31.0, five minor versions
+    # behind the v1.36 clusters). Bump KUBECTL_VERSION and KUBECTL_SHA256 together; the checksum is
+    # https://dl.k8s.io/release/<version>/bin/linux/amd64/kubectl.sha256 (SC-15252).
+    - name: Install kubectl
+      shell: bash
+      env:
+        KUBECTL_VERSION: v1.36.8
+        KUBECTL_SHA256: ce77dd448bc306a1dee7b5913fa805b2dd1d6039340b8032b17be1b1c0c79f4d
+        KUBECTL_DIR: ${{ runner.temp }}/kubectl-v1.36.8
+      run: |
+        set -euo pipefail
+        mkdir -p "$KUBECTL_DIR"
+        if [ ! -x "$KUBECTL_DIR/kubectl" ]; then
+          curl -fsSL -o "$KUBECTL_DIR/kubectl" "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
+          echo "${KUBECTL_SHA256}  ${KUBECTL_DIR}/kubectl" | sha256sum -c -
+          chmod +x "$KUBECTL_DIR/kubectl"
+        fi
+        "$KUBECTL_DIR/kubectl" version --client
     - name: Deploy ${{ inputs.docker-image-tag }} to Kubernetes cluster
-      uses: ianbelcher/eks-kubectl-action@master
+      shell: bash
       env:
         RELEASE_IMAGE: ${{ steps.login-ecr.outputs.registry }}/${{ inputs.docker-image-name }}:${{ inputs.docker-image-tag }}
-      with:
-        aws_access_key_id: ${{ inputs.aws-access-key-id }}
-        aws_secret_access_key: ${{ inputs.aws-secret-access-key }}
-        aws_region: us-west-2
-        cluster_name: ${{ inputs.cluster-name }}
-        args: set image deployment/${{ inputs.eks-app-name }} ${{ inputs.eks-app-name }}=${{ env.RELEASE_IMAGE }} -n ${{ inputs.eks-namespace }}
+        KUBECTL: ${{ runner.temp }}/kubectl-v1.36.8/kubectl
+        KUBECONFIG: ${{ runner.temp }}/kubeconfig-eks-deploy
+        APP: ${{ inputs.eks-app-name }}
+        NAMESPACE: ${{ inputs.eks-namespace }}
+        CLUSTER_NAME: ${{ inputs.cluster-name }}
+      run: |
+        set -euo pipefail
+        aws eks update-kubeconfig --name "$CLUSTER_NAME" --region us-west-2 --kubeconfig "$KUBECONFIG"
+        "$KUBECTL" set image "deployment/${APP}" "${APP}=${RELEASE_IMAGE}" -n "$NAMESPACE"
     - name: Verify Kubernetes deployment
-      uses: ianbelcher/eks-kubectl-action@master
       if: ${{ ! contains(inputs.eks-namespace, 'dev') }}
-      with:
-        aws_access_key_id: ${{ inputs.aws-access-key-id }}
-        aws_secret_access_key: ${{ inputs.aws-secret-access-key }}
-        aws_region: us-west-2
-        cluster_name: ${{ inputs.cluster-name }}
-        args: rollout status deployment/${{ inputs.eks-app-name}} -n ${{ inputs.eks-namespace}}
+      shell: bash
+      env:
+        KUBECTL: ${{ runner.temp }}/kubectl-v1.36.8/kubectl
+        KUBECONFIG: ${{ runner.temp }}/kubeconfig-eks-deploy
+        APP: ${{ inputs.eks-app-name }}
+        NAMESPACE: ${{ inputs.eks-namespace }}
+      run: |
+        set -euo pipefail
+        "$KUBECTL" rollout status "deployment/${APP}" -n "$NAMESPACE"
